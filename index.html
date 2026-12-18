@@ -130,7 +130,7 @@ main{max-width:680px;margin:0 auto;padding:36px 22px 90px}
 .dropzone .dz-icon svg{width:18px;height:18px}
 .dropzone.drag .dz-icon{color:var(--accent);border-color:var(--accent)}
 .dz-actions{display:flex;gap:10px;justify-content:center;margin-bottom:14px;flex-wrap:wrap}
-.dz-hint{font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.dz-hint{font-size:13px;color:var(--muted)}
 
 /* ---------- Thumbnails ---------- */
 .thumb-grid{
@@ -168,6 +168,17 @@ main{max-width:680px;margin:0 auto;padding:36px 22px 90px}
   text-transform:uppercase;color:var(--faint);
   margin:26px 0 9px;display:block;
 }
+.source-info{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:6px 10px 6px 14px;background:var(--surface-2);
+  border:1px solid var(--border-2);border-bottom:0;border-radius:var(--radius) var(--radius) 0 0;
+}
+.source-info span,.text-card .tc-head strong{
+  font:500 13px var(--mono);overflow-wrap:anywhere;min-width:0;
+}
+.source-info .btn{padding:6px;flex-shrink:0}
+.source-info:not([hidden]) + textarea{border-radius:0 0 var(--radius) var(--radius);min-height:230px}
+textarea.source,.text-card pre.source{font:13px/1.6 var(--mono);tab-size:4}
 
 textarea{
   width:100%;min-height:130px;resize:vertical;
@@ -252,12 +263,14 @@ textarea:focus{outline:none;border-color:var(--accent)}
 }
 .text-card .tc-head{
   display:flex;align-items:center;justify-content:space-between;
-  padding:11px 16px;border-bottom:1px solid var(--border);
+  gap:12px;padding:11px 16px;border-bottom:1px solid var(--border);
 }
-.text-card .tc-head span{
-  font-family:var(--mono);font-size:10.5px;letter-spacing:.1em;
-  text-transform:uppercase;color:var(--faint);
-}
+.text-card .tc-head strong{margin-right:8px}
+.tc-exports{display:flex;flex-wrap:wrap;padding:8px;border-top:1px solid var(--border)}
+.tc-exports .btn{padding:8px 10px;color:var(--text)}
+.tc-exports .btn svg{color:var(--accent-hover)}
+.read-status{padding:16px;color:var(--muted);font-size:14px}
+.read-status button{margin-left:10px}
 .text-card pre{
   padding:16px;white-space:pre-wrap;word-break:break-word;
   font-family:var(--sans);font-size:14.5px;line-height:1.65;
@@ -351,6 +364,7 @@ textarea:focus{outline:none;border-color:var(--accent)}
 
 @media (max-width:560px){
   main{padding:26px 16px 80px}
+  textarea,textarea.source{font-size:16px}
   .conn span.lbl{display:none}
   .header-right{gap:8px}
 }
@@ -397,13 +411,17 @@ textarea:focus{outline:none;border-color:var(--accent)}
           Paste
         </button>
       </div>
-      <div class="dz-hint">Drag and drop, or Ctrl+V anywhere</div>
-      <input type="file" id="fileInput" accept="image/*,.tif,.tiff,.heic,.heif" multiple hidden>
+      <div class="dz-hint">Drop images, HTML, JSON or other text files</div>
+      <input type="file" id="fileInput" multiple hidden>
     </div>
 
     <div class="thumb-grid" id="stagedGrid"></div>
 
     <label class="field-label" for="textInput">Text</label>
+    <div class="source-info" id="sourceInfo" hidden>
+      <span id="sourceName"></span>
+      <button class="btn ghost" id="removeSourceBtn" aria-label="Remove file and clear its text">Remove</button>
+    </div>
     <textarea id="textInput" placeholder="Write or paste text to include with this drop..."></textarea>
 
     <div class="compose-foot">
@@ -431,13 +449,20 @@ textarea:focus{outline:none;border-color:var(--accent)}
     <div class="viewer-grid" id="viewerImages"></div>
     <div class="text-card" id="viewerTextCard" hidden>
       <div class="tc-head">
-        <span>Text</span>
+        <strong id="viewerFilename">Text</strong>
         <button class="btn ghost" id="copyTextBtn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
           Copy
         </button>
       </div>
+      <div id="readStatus" class="read-status" role="status" hidden>
+        <span id="readMessage"></span><button id="retryReadBtn" class="btn" hidden>Retry</button>
+      </div>
       <pre id="viewerText"></pre>
+      <div class="tc-exports">
+        <button class="btn ghost" id="exportFileBtn" hidden>Export file</button>
+        <button class="btn ghost" id="exportTxtBtn">Export .txt</button>
+      </div>
     </div>
   </section>
 </main>
@@ -487,9 +512,9 @@ const firebaseConfig = {
 // Your security rules must allow this exact path, e.g. match /drops/{docId}
 const COLL = "drops";
 
-// Large images are split across multiple documents to stay under the
-// 1 MiB Firestore document limit. This is characters per piece.
+// Keep large files out of the History query and individual documents below 1 MiB.
 const CHUNK_SIZE = 700000;
+const INLINE_TEXT_BYTES = 32 * 1024;
 
 // Per-file size guardrail (raw bytes)
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -510,16 +535,20 @@ const historyMore = $('#historyMore');
 const dropzone = $('#dropzone'), fileInput = $('#fileInput');
 const uploadBtn = $('#uploadBtn'), pasteBtn = $('#pasteBtn');
 const stagedGrid = $('#stagedGrid'), textInput = $('#textInput');
+const sourceInfo = $('#sourceInfo'), sourceName = $('#sourceName'), removeSourceBtn = $('#removeSourceBtn');
 const submitBtn = $('#submitBtn'), statusEl = $('#status');
 const composeView = $('#composeView'), viewerView = $('#viewerView');
 const backBtn = $('#backBtn'), deleteBtn = $('#deleteBtn');
 const viewerMeta = $('#viewerMeta'), viewerImages = $('#viewerImages');
 const viewerTextCard = $('#viewerTextCard'), viewerText = $('#viewerText');
 const copyTextBtn = $('#copyTextBtn'), toastEl = $('#toast');
+const viewerFilename = $('#viewerFilename'), exportFileBtn = $('#exportFileBtn'), exportTxtBtn = $('#exportTxtBtn');
+const readStatus = $('#readStatus'), readMessage = $('#readMessage'), retryReadBtn = $('#retryReadBtn');
 
 // ---------------- State ----------------
 let user = null;
 let staged = [];        // [{ name, type, dataUrl }]
+let sourceFile = null;  // The editor holds one file, alongside any images.
 let currentDrop = null; // drop open in the viewer
 let liveUrls = [];      // object URLs to revoke when leaving the viewer
 let toastTimer = null;
@@ -609,24 +638,88 @@ signInAnonymously(auth).catch(err => {
   toast('Could not connect. Enable Anonymous sign-in under Authentication in your Firebase console.', true);
 });
 
-// ---------------- Adding images ----------------
-async function addFiles(fileList){
-  const files = [...fileList].filter(isImageFile);
-  const skipped = fileList.length - files.length;
-  if (skipped > 0) toast(skipped + ' file' + (skipped > 1 ? 's were' : ' was') + ' skipped (images only)');
-  for (const f of files){
-    if (f.size > MAX_FILE_BYTES){
-      toast(f.name + ' is over 15 MB and was skipped', true);
-      continue;
-    }
-    try{
-      const dataUrl = await readAsDataUrl(f);
-      staged.push({ name: f.name || ('image.' + extFromMime(f.type)), type: f.type || '', dataUrl });
-    }catch(e){
-      toast(e.message, true);
-    }
+// ---------------- File intake ----------------
+function setBusy(busy){
+  submitBtn.disabled = uploadBtn.disabled = pasteBtn.disabled = removeSourceBtn.disabled = busy;
+  textInput.readOnly = busy;
+}
+
+function setSource(file){
+  sourceFile = file;
+  sourceInfo.hidden = !file;
+  sourceName.textContent = file?.name || '';
+  textInput.classList.toggle('source', !!file);
+  textInput.spellcheck = !file;
+  textInput.autocapitalize = file ? 'off' : 'sentences';
+  textInput.setAttribute('autocorrect', file ? 'off' : 'on');
+  textInput.value = file?.original || '';
+  textInput.scrollTop = 0;
+}
+
+function editorText(){
+  const value = textInput.value;
+  if (!sourceFile) return value;
+  // Textareas normalize line breaks to LF. Keep mixed endings when unchanged
+  // and use the file's first line ending for edits.
+  const { original } = sourceFile;
+  if (value === original.replace(/\r\n?/g, '\n')) return original;
+  const eol = original.match(/\r\n?|\n/)?.[0] || '\n';
+  return value.replace(/\n/g, eol);
+}
+
+removeSourceBtn.onclick = () => {
+  if (sourceFile && editorText() !== sourceFile.original && !confirm('Discard your edits and remove this file?')) return;
+  setSource(null);
+};
+
+async function importSource(f){
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  // Decode strictly so binary files and invalid text never silently become garbled code.
+  const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
+    : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8';
+  const bom = encoding !== 'utf-8' || (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191);
+  let original;
+  try{
+    original = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    if (/[\x00-\x08\x0E-\x1F]/.test(original) || original.startsWith('%PDF-')) throw new Error();
+  }catch{
+    throw new Error('Choose a text file or image. Binary files and unsupported encodings are skipped.');
   }
-  renderStaged();
+  if ((textInput.value || sourceFile) && !confirm('Replace the current text with ' + f.name + '?')) return;
+  setSource({ name: f.name || 'drop.txt', original, encoding, bom });
+}
+
+async function addFiles(fileList){
+  if (submitBtn.disabled){ toast('Please wait for the current operation to finish.'); return; }
+  const files = [...fileList];
+  const sources = files.filter(f => !isImageFile(f));
+  if (sources.length > 1){ toast('Add one text file per drop. You can include multiple images.', true); return; }
+  closePanel();
+  if (currentDrop) backToCompose();
+  setBusy(true);
+  try{
+    for (const f of files){
+      if (f.size > MAX_FILE_BYTES){
+        toast(f.name + ' is over 15 MB and was skipped', true);
+        continue;
+      }
+      setStatus('Reading file…');
+      try{
+        if (f === sources[0]){
+          await importSource(f);
+        } else {
+          const dataUrl = await readAsDataUrl(f);
+          staged.push({ name: f.name || ('image.' + extFromMime(f.type)), type: f.type || '', dataUrl });
+        }
+      }catch(e){
+        toast(e.message, true);
+      }
+    }
+    renderStaged();
+  }finally{
+    setStatus('');
+    setBusy(false);
+  }
 }
 
 function renderStaged(){
@@ -645,7 +738,7 @@ function renderStaged(){
     rm.className = 'remove';
     rm.setAttribute('aria-label', 'Remove ' + img.name);
     rm.innerHTML = svgX;
-    rm.onclick = () => { staged.splice(i, 1); renderStaged(); };
+    rm.onclick = () => { if (!submitBtn.disabled){ staged.splice(i, 1); renderStaged(); } };
     tile.append(el, fb, rm);
     stagedGrid.appendChild(tile);
   });
@@ -671,7 +764,7 @@ pasteBtn.onclick = async () => {
     }
     if (!foundImage){
       const txt = await navigator.clipboard.readText().catch(() => '');
-      if (txt){
+      if (txt && !submitBtn.disabled){
         textInput.value = textInput.value ? textInput.value + '\n' + txt : txt;
         toast('Text pasted');
       } else {
@@ -713,50 +806,121 @@ window.addEventListener('drop', e => {
 });
 
 // ---------------- Saving ----------------
-async function saveDrop(){
-  const text = textInput.value.trim();
-  if (!text && !staged.length){ toast('Add an image or some text first'); return; }
-  if (!user){ toast('Still connecting, one moment'); return; }
+// Split UTF-8 on character boundaries so a multibyte character never straddles
+// two Firestore strings. An internal U+FEFF is content, not a byte-order mark.
+function splitText(bytes){
+  const parts = [];
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  for (let start = 0; start < bytes.length; ){
+    let end = Math.min(start + CHUNK_SIZE, bytes.length);
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+    parts.push(decoder.decode(bytes.subarray(start, end)));
+    start = end;
+  }
+  return parts;
+}
 
-  submitBtn.disabled = true;
+async function storeChunks(parts, written){
+  const key = crypto.randomUUID();
+  for (let index = 0; index < parts.length; index++){
+    const ref = doc(db, COLL, 'chunk_' + key + '_' + index);
+    await setDoc(ref, { kind: 'chunk', key, index, data: parts[index] });
+    written.push(ref);
+  }
+  return { key, chunks: parts.length };
+}
+
+async function saveDrop(){
+  if (submitBtn.disabled) return;
+  const text = editorText();
+  if (!sourceFile && !text.trim() && !staged.length){ toast('Add an image or some text first'); return; }
+  if (!user){ toast('Still connecting, one moment'); return; }
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > MAX_FILE_BYTES){ toast('Text exceeds 15 MB in UTF-8. Your draft is still here.', true); return; }
+
+  setBusy(true);
+  const written = [];
   try{
-    const imagesMeta = [];
+    const drop = { kind: 'drop', text, images: [], createdAt: serverTimestamp() };
+    if (sourceFile){
+      const { name, encoding, bom } = sourceFile;
+      drop.textFile = { name, encoding, bom };
+    }
+    if (bytes.length > INLINE_TEXT_BYTES){
+      setStatus('Saving text…');
+      const parts = await storeChunks(splitText(bytes), written);
+      drop.textFile = { ...drop.textFile, ...parts };
+      // Keep the usual first-line History title for long pasted notes.
+      drop.text = sourceFile ? '' : text.split('\n', 1)[0].trim().slice(0, 65);
+    }
     for (let n = 0; n < staged.length; n++){
       setStatus('Saving image ' + (n + 1) + ' of ' + staged.length);
-      const img = staged[n];
-      const key = crypto.randomUUID();
-      const parts = splitChunks(img.dataUrl);
-      for (let i = 0; i < parts.length; i++){
-        await setDoc(doc(db, COLL, 'chunk_' + key + '_' + i), {
-          kind: 'chunk', key, index: i, data: parts[i]
-        });
-      }
-      imagesMeta.push({ name: img.name, type: img.type, key, chunks: parts.length });
+      const { name, type, dataUrl } = staged[n];
+      const parts = await storeChunks(splitChunks(dataUrl), written);
+      drop.images.push({ name, type, ...parts });
     }
     setStatus('Finishing');
-    await addDoc(collection(db, COLL), {
-      kind: 'drop',
-      text,
-      images: imagesMeta,
-      createdAt: serverTimestamp()
-    });
-    staged = [];
-    renderStaged();
-    textInput.value = '';
-    setStatus('');
-    toast('Drop saved');
+    await addDoc(collection(db, COLL), drop);
   }catch(e){
     console.error(e);
-    setStatus('');
+    // Only remove chunks created by this failed attempt. Keep the draft intact.
+    await Promise.allSettled(written.map(ref => deleteDoc(ref)));
     toast('Save failed: ' + (e.code || e.message), true);
+    return;
   }finally{
-    submitBtn.disabled = false;
+    setBusy(false);
+    setStatus('');
   }
+  staged = [];
+  renderStaged();
+  setSource(null);
+  toast('Drop saved');
 }
 submitBtn.onclick = saveDrop;
 textInput.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') saveDrop();
 });
+
+// Large sources are read only when opened or searched. Share in-flight reads
+// and bound the in-memory cache even if a search touches many large files.
+const textReads = new Map(), textCache = new Map();
+let cachedChars = 0;
+
+function forgetText(key){
+  cachedChars -= textCache.get(key)?.length || 0;
+  textCache.delete(key);
+}
+
+async function readText(d){
+  const file = d.textFile;
+  if (!file?.chunks) return d.text || '';
+  const { key, chunks } = file;
+  if (!Number.isInteger(chunks) || chunks < 1 || chunks > Math.ceil(MAX_FILE_BYTES / (CHUNK_SIZE - 3))){
+    throw new Error('Invalid part count');
+  }
+  if (textCache.has(key)) return textCache.get(key);
+  if (textReads.has(key)) return textReads.get(key);
+  const reading = Promise.all(Array.from({ length: chunks }, async (_, i) => {
+    const part = await getDoc(doc(db, COLL, 'chunk_' + key + '_' + i));
+    const data = part.data();
+    if (!data || data.key !== key || data.index !== i || typeof data.data !== 'string'){
+      throw new Error('Missing file data');
+    }
+    return data.data;
+  })).then(parts => parts.join(''));
+  textReads.set(key, reading);
+  try{
+    const text = await reading;
+    while (textCache.size && cachedChars + text.length > MAX_FILE_BYTES){
+      forgetText(textCache.keys().next().value);
+    }
+    textCache.set(key, text);
+    cachedChars += text.length;
+    return text;
+  }finally{
+    textReads.delete(key);
+  }
+}
 
 // ---------------- History ----------------
 const PAGE_SIZE = 100;
@@ -764,6 +928,7 @@ let unsubHistory = null, historyReady = false, historyFailed = false;
 let nextCursor = null, loadingAfter = null;
 let drops = [], matches = [], visibleLimit = PAGE_SIZE;
 let searchTerm = '', searchTimer = null;
+let scanned = 0, checkingFile = null, skippedFiles = 0;
 
 // Only drops have createdAt. Ordering on this field skips the large image
 // chunks without requiring a composite index on kind and createdAt.
@@ -774,6 +939,8 @@ function historyPage(after){
 }
 
 function matchingText(d){
+  if (d.textFile?.name?.toLowerCase().includes(searchTerm)) return d.textFile.name;
+  if (d.matchExcerpt) return d.matchExcerpt;
   if ((d.text || '').toLowerCase().includes(searchTerm)) return d.text;
   return d.images?.find(img => (img.name || '').toLowerCase().includes(searchTerm))?.name;
 }
@@ -801,6 +968,35 @@ function showMatch(heading, d){
   line.append(mark, source.slice(end, end + 64));
 }
 
+function resetMatches(){
+  matches = [];
+  scanned = 0;
+  checkingFile = null;
+  skippedFiles = 0;
+  historyItems.innerHTML = '';
+}
+
+// Work in History order, one large source at a time. Retain only the matching
+// excerpt in the result list. A new query or live page invalidates this scan.
+async function searchSource(d){
+  const token = checkingFile = {};
+  try{
+    const body = await readText(d);
+    if (checkingFile !== token) return;
+    const pos = body.toLowerCase().indexOf(searchTerm);
+    if (pos >= 0){
+      const matchExcerpt = body.slice(Math.max(0, pos - 24), pos + searchTerm.length + 64);
+      matches.push({ ...d, matchExcerpt });
+    }
+  }catch{
+    if (checkingFile !== token) return;
+    skippedFiles++;
+  }
+  checkingFile = null;
+  scanned++;
+  renderHistory();
+}
+
 function addHistoryPage(snap){
   // A document cursor also disambiguates drops with identical timestamps.
   nextCursor = snap.size === PAGE_SIZE ? snap.docs[snap.size - 1] : null;
@@ -809,7 +1005,6 @@ function addHistoryPage(snap){
     if (data.kind !== 'drop') continue;
     const d = { ...data, id: doc.id };
     drops.push(d);
-    if (matchesSearch(d)) matches.push(d);
   }
   renderHistory();
 }
@@ -834,9 +1029,8 @@ function startHistory(){
     historyFailed = false;
     loadingAfter = null;
     drops = [];
-    matches = [];
+    resetMatches();
     visibleLimit = PAGE_SIZE;
-    historyItems.innerHTML = '';
     addHistoryPage(snap);
   }, err => {
     unsubHistory = null;
@@ -862,9 +1056,8 @@ function filterHistory(){
   searchTimer = null;
   searchTerm = historySearch.value.trim().toLowerCase();
   visibleLimit = PAGE_SIZE;
-  matches = drops.filter(matchesSearch);
+  resetMatches();
   historyList.scrollTop = 0;
-  historyItems.innerHTML = '';
   renderHistory();
 }
 
@@ -877,19 +1070,31 @@ historySearch.oninput = () => {
 function renderHistory(){
   // Search scans remaining pages once, even after 100 matches. Browsing only
   // asks for the next page when the user reaches the end of the visible rows.
-  if (nextCursor && !loadingAfter && !historyFailed && !searchTimer &&
-      panel.classList.contains('open') && (searchTerm || matches.length < visibleLimit)){
+  const active = panel.classList.contains('open') && !historyFailed && !searchTimer;
+  while (scanned < drops.length){
+    const d = drops[scanned];
+    if (matchesSearch(d)){
+      matches.push(d);
+    } else if (d.textFile?.chunks){
+      if (active && !checkingFile) searchSource(d);
+      break;
+    }
+    scanned++;
+  }
+  const scanning = scanned < drops.length;
+  if (active && !scanning && nextCursor && !loadingAfter && (searchTerm || matches.length < visibleLimit)){
     readOlder(nextCursor);
   }
 
   const shown = Math.min(visibleLimit, matches.length);
-  const more = shown < matches.length || !!nextCursor;
+  const more = shown < matches.length || !!nextCursor || scanning;
   historyCount.textContent = !historyReady ? '' : searchTerm
     ? matches.length + ' found'
     : shown + (more ? ' shown' : '');
   historyStatus.textContent = historyFailed ? 'Could not load history. Try again.'
     : !historyReady ? 'Loading history…'
-    : searchTerm && nextCursor ? 'Searching all drops… ' + drops.length + ' checked'
+    : searchTerm && (nextCursor || scanning) ? 'Searching all drops… ' + scanned + ' checked'
+    : skippedFiles ? 'Could not search ' + skippedFiles + (skippedFiles === 1 ? ' file.' : ' files.') + ' Search again to retry.'
     : '';
   historyEmpty.hidden = !historyReady || historyFailed || shown > 0 || more;
   historyEmpty.textContent = searchTerm ? 'No matching drops.'
@@ -902,7 +1107,7 @@ function renderHistory(){
   for (let i = historyItems.childElementCount; i < shown; i++){
     const d = matches[i];
     const imgCount = d.images?.length || 0;
-    const firstLine = (d.text || '').split('\n', 1)[0].trim();
+    const firstLine = d.textFile?.name || (d.text || '').split('\n', 1)[0].trim();
     const title = firstLine
       ? (firstLine.length > 64 ? firstLine.slice(0, 64) + '\u2026' : firstLine)
       : (imgCount ? 'Images only' : 'Empty drop');
@@ -957,6 +1162,76 @@ function revokeUrls(){
   liveUrls = [];
 }
 
+function exportLabel(button, label){
+  button.innerHTML = svgDownload;
+  button.append(label);
+}
+exportLabel(exportTxtBtn, 'Export .txt');
+
+function originalBytes(text, file){
+  if (file.encoding === 'utf-16le' || file.encoding === 'utf-16be'){
+    const le = file.encoding === 'utf-16le';
+    const out = new DataView(new ArrayBuffer(2 + text.length * 2));
+    out.setUint16(0, 0xfeff, le);
+    for (let i = 0; i < text.length; i++) out.setUint16(2 + i * 2, text.charCodeAt(i), le);
+    return out;
+  }
+  return file.bom ? '\uFEFF' + text : text;
+}
+
+function downloadText(asTxt){
+  if (!currentDrop || viewerText.hidden) return;
+  const file = currentDrop.textFile;
+  const text = viewerText.textContent;
+  let name = (file?.name || 'drop.txt').replace(/[/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '_');
+  const plain = asTxt && (!file?.name || !/\.txt$/i.test(name));
+  if (plain) name = name.replace(/(.)\.[^.]+$/, '$1') + '.txt';
+  // Keep HTML and other active formats inert even if a browser previews the blob.
+  const bytes = plain ? text : originalBytes(text, file);
+  const blob = new Blob([bytes], { type: plain ? 'text/plain;charset=utf-8' : 'application/octet-stream' });
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+exportFileBtn.onclick = () => downloadText(false);
+exportTxtBtn.onclick = () => downloadText(true);
+
+async function showText(d){
+  const file = d.textFile;
+  viewerTextCard.hidden = !file && !d.text;
+  viewerText.textContent = '';
+  if (viewerTextCard.hidden) return;
+  const name = file?.name || 'Text';
+  viewerFilename.textContent = name;
+  viewerText.classList.toggle('source', !!file);
+  exportFileBtn.hidden = !file?.name || /\.txt$/i.test(name);
+  const ext = name.match(/\.[a-z0-9]{1,12}$/i)?.[0];
+  exportLabel(exportFileBtn, 'Export ' + (ext || 'file'));
+  exportFileBtn.title = 'Download ' + name;
+  viewerText.hidden = copyTextBtn.disabled = exportFileBtn.disabled = exportTxtBtn.disabled = true;
+  readStatus.hidden = false;
+  readMessage.textContent = 'Loading text…';
+  retryReadBtn.hidden = true;
+  try{
+    const text = await readText(d);
+    if (currentDrop !== d) return;
+    viewerText.textContent = text;
+    readStatus.hidden = true;
+    viewerText.hidden = copyTextBtn.disabled = exportFileBtn.disabled = exportTxtBtn.disabled = false;
+    viewerText.scrollTop = 0;
+  }catch{
+    if (currentDrop !== d) return;
+    readMessage.textContent = 'Could not load the full text.';
+    retryReadBtn.hidden = false;
+  }
+}
+retryReadBtn.onclick = () => { if (currentDrop) showText(currentDrop); };
+
 async function openDrop(d){
   currentDrop = d;
   markCurrentDrop();
@@ -969,14 +1244,9 @@ async function openDrop(d){
   const imgCount = d.images?.length || 0;
   viewerMeta.textContent = fmtDate(d.createdAt) +
     ' \u00B7 ' + imgCount + (imgCount === 1 ? ' image' : ' images') +
-    (d.text ? ' \u00B7 with text' : '');
+    (d.text || d.textFile ? ' \u00B7 with text' : '');
 
-  if (d.text){
-    viewerText.textContent = d.text;
-    viewerTextCard.hidden = false;
-  } else {
-    viewerTextCard.hidden = true;
-  }
+  showText(d);
 
   viewerImages.innerHTML = '';
   const tiles = (d.images || []).map(meta => {
@@ -1060,11 +1330,13 @@ deleteBtn.onclick = async () => {
     const ops = [deleteDoc(doc(db, COLL, d.id)).then(() => {
       // Older pages are one-time reads, outside the newest 100's listener.
       drops = drops.filter(item => item.id !== d.id);
-      matches = matches.filter(item => item.id !== d.id);
-      historyButton(d.id)?.parentElement.remove();
+      resetMatches();
+      if (d.textFile?.key) forgetText(d.textFile.key);
       renderHistory();
     })];
-    for (const m of d.images || []){
+    const attachments = [...(d.images || [])];
+    if (d.textFile?.chunks) attachments.push(d.textFile);
+    for (const m of attachments){
       for (let i = 0; i < m.chunks; i++){
         ops.push(deleteDoc(doc(db, COLL, 'chunk_' + m.key + '_' + i)));
       }
