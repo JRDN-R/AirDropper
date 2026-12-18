@@ -286,13 +286,29 @@ textarea:focus{outline:none;border-color:var(--accent)}
 }
 .panel-head h2{font-family:var(--serif);font-weight:500;font-size:18px}
 .panel-head .count{
-  font-family:var(--mono);font-size:10.5px;color:var(--faint);
+  font-family:var(--mono);font-size:10.5px;color:var(--muted);
   margin-left:9px;letter-spacing:.06em;
 }
 
-.history{list-style:none;overflow-y:auto;flex:1;padding:10px}
+.history-tools{padding:14px 18px 4px;flex-shrink:0}
+.history-search{
+  display:flex;align-items:center;padding:0 11px;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:10px;
+}
+.history-search:focus-within{border-color:var(--accent)}
+.history-search svg{width:16px;height:16px;margin-right:9px;color:var(--muted);flex-shrink:0}
+.history-search input{
+  flex:1;min-width:0;padding:10px 0;color:var(--text);font:inherit;font-size:16px;
+  background:transparent;border:0;outline:none;
+}
+.history-search input::placeholder{color:var(--muted);font-size:14px}
+.history-status{font-size:12px;color:var(--muted)}
+.history-status:not(:empty){margin-top:10px}
+.history{overflow-y:auto;overscroll-behavior:contain;flex:1;padding:10px}
+.history ul{list-style:none}
+.history .btn{width:100%;margin-top:6px}
 .history .empty{
-  padding:44px 20px;text-align:center;color:var(--faint);
+  padding:44px 20px;text-align:center;color:var(--muted);
   font-size:13.5px;
 }
 
@@ -303,15 +319,17 @@ textarea:focus{outline:none;border-color:var(--accent)}
 }
 .hitem:hover{background:var(--surface)}
 .hitem.active{background:var(--surface);border-color:var(--border-2)}
-.hitem .h-title{
+.hitem .h-title,.hitem .h-excerpt{
   font-size:13.5px;font-weight:500;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   margin-bottom:4px;
 }
+.hitem .h-excerpt{font-size:12px;font-weight:400;color:var(--muted)}
+.hitem mark{background:var(--accent-soft);color:var(--accent-hover)}
 .hitem .h-meta{
   display:flex;align-items:center;gap:8px;
   font-family:var(--mono);font-size:10px;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--faint);
+  text-transform:uppercase;color:var(--muted);
 }
 .hitem .h-meta svg{width:11px;height:11px;flex-shrink:0}
 
@@ -426,14 +444,25 @@ textarea:focus{outline:none;border-color:var(--accent)}
 
 <!-- History panel -->
 <div class="scrim" id="scrim"></div>
-<aside class="panel" id="panel" aria-label="History">
+<aside class="panel" id="panel" aria-label="History" inert>
   <div class="panel-head">
     <h2>History<span class="count" id="historyCount"></span></h2>
     <button class="btn ghost icon-only" id="closePanelBtn" aria-label="Close history">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </div>
-  <ul class="history" id="historyList"></ul>
+  <div class="history-tools">
+    <label class="history-search">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input id="historySearch" type="search" placeholder="Search text or filenames" aria-label="Search all drops by text or filename" autocomplete="off">
+    </label>
+    <div class="history-status" id="historyStatus" role="status"></div>
+  </div>
+  <div class="history" id="historyList">
+    <ul id="historyItems"></ul>
+    <div class="empty" id="historyEmpty" hidden></div>
+    <button class="btn" id="historyMore" hidden>Load more</button>
+  </div>
 </aside>
 
 <div class="toast" id="toast"></div>
@@ -441,7 +470,7 @@ textarea:focus{outline:none;border-color:var(--accent)}
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js";
-import { getFirestore, collection, doc, setDoc, addDoc, getDoc, deleteDoc, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
+import { getFirestore, collection, doc, setDoc, addDoc, getDoc, deleteDoc, query, orderBy, limit, startAfter, getDocsFromServer, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
 
 // ---------------- Firebase ----------------
 const firebaseConfig = {
@@ -475,6 +504,9 @@ const conn = $('#conn'), connLabel = $('#connLabel');
 const historyBtn = $('#historyBtn'), closePanelBtn = $('#closePanelBtn');
 const panel = $('#panel'), scrim = $('#scrim');
 const historyList = $('#historyList'), historyCount = $('#historyCount');
+const historyItems = $('#historyItems'), historySearch = $('#historySearch');
+const historyStatus = $('#historyStatus'), historyEmpty = $('#historyEmpty');
+const historyMore = $('#historyMore');
 const dropzone = $('#dropzone'), fileInput = $('#fileInput');
 const uploadBtn = $('#uploadBtn'), pasteBtn = $('#pasteBtn');
 const stagedGrid = $('#stagedGrid'), textInput = $('#textInput');
@@ -488,10 +520,8 @@ const copyTextBtn = $('#copyTextBtn'), toastEl = $('#toast');
 // ---------------- State ----------------
 let user = null;
 let staged = [];        // [{ name, type, dataUrl }]
-let drops = [];         // history items from Firestore
 let currentDrop = null; // drop open in the viewer
 let liveUrls = [];      // object URLs to revoke when leaving the viewer
-let unsubHistory = null;
 let toastTimer = null;
 
 // ---------------- Helpers ----------------
@@ -510,11 +540,12 @@ function setConn(state, label){
   connLabel.textContent = label;
 }
 
+const dateFormat = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' });
+const timeFormat = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
 function fmtDate(ts){
   if (!ts || typeof ts.toDate !== 'function') return 'Just now';
   const d = ts.toDate();
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) +
-    ' \u00B7 ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return dateFormat.format(d) + ' \u00B7 ' + timeFormat.format(d);
 }
 
 function fileExt(name){
@@ -569,7 +600,7 @@ onAuthStateChanged(auth, u => {
   user = u;
   if (u){
     setConn('on', 'Connected');
-    startHistory();
+    if (panel.classList.contains('open')) startHistory();
   }
 });
 signInAnonymously(auth).catch(err => {
@@ -728,50 +759,196 @@ textInput.addEventListener('keydown', e => {
 });
 
 // ---------------- History ----------------
+const PAGE_SIZE = 100;
+let unsubHistory = null, historyReady = false, historyFailed = false;
+let nextCursor = null, loadingAfter = null;
+let drops = [], matches = [], visibleLimit = PAGE_SIZE;
+let searchTerm = '', searchTimer = null;
+
+// Only drops have createdAt. Ordering on this field skips the large image
+// chunks without requiring a composite index on kind and createdAt.
+function historyPage(after){
+  const ordered = query(collection(db, COLL), orderBy('createdAt', 'desc'));
+  return after ? query(ordered, startAfter(after), limit(PAGE_SIZE))
+               : query(ordered, limit(PAGE_SIZE));
+}
+
+function matchingText(d){
+  if ((d.text || '').toLowerCase().includes(searchTerm)) return d.text;
+  return d.images?.find(img => (img.name || '').toLowerCase().includes(searchTerm))?.name;
+}
+
+function matchesSearch(d){
+  return !searchTerm || !!matchingText(d);
+}
+
+function showMatch(heading, d){
+  let line = heading;
+  let source = heading.textContent;
+  if (!source.toLowerCase().includes(searchTerm)){
+    source = matchingText(d);
+    line = document.createElement('div');
+    line.className = 'h-excerpt';
+    heading.after(line);
+  }
+  const pos = source.toLowerCase().indexOf(searchTerm);
+  const lineStart = source.lastIndexOf('\n', pos - 1) + 1;
+  const start = Math.max(lineStart, pos - 12);
+  const end = pos + searchTerm.length;
+  const mark = document.createElement('mark');
+  mark.textContent = source.slice(pos, end);
+  line.textContent = (start > lineStart ? '…' : '') + source.slice(start, pos);
+  line.append(mark, source.slice(end, end + 64));
+}
+
+function addHistoryPage(snap){
+  // A document cursor also disambiguates drops with identical timestamps.
+  nextCursor = snap.size === PAGE_SIZE ? snap.docs[snap.size - 1] : null;
+  for (const doc of snap.docs){
+    const data = doc.data();
+    if (data.kind !== 'drop') continue;
+    const d = { ...data, id: doc.id };
+    drops.push(d);
+    if (matchesSearch(d)) matches.push(d);
+  }
+  renderHistory();
+}
+
+function historyError(err){
+  console.error(err);
+  historyFailed = true;
+  renderHistory();
+}
+
 function startHistory(){
-  if (unsubHistory) return;
-  const q = query(collection(db, COLL), where('kind', '==', 'drop'));
-  unsubHistory = onSnapshot(q, snap => {
-    drops = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    const t = x => (x.createdAt && typeof x.createdAt.toMillis === 'function')
-      ? x.createdAt.toMillis() : Number.MAX_SAFE_INTEGER;
-    drops.sort((a, b) => t(b) - t(a));
-    renderHistory();
+  if (unsubHistory || !user) return;
+  let changed = true;
+  unsubHistory = onSnapshot(historyPage(), { includeMetadataChanges: true }, snap => {
+    // Neither a partial cache nor an uncommitted timestamp is a stable boundary.
+    if (snap.docChanges().length) changed = true;
+    if (!changed || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    changed = false;
+    // A live change can move the first page boundary. Discard stale cursors
+    // and any older request in flight before building the new result set.
+    historyReady = true;
+    historyFailed = false;
+    loadingAfter = null;
+    drops = [];
+    matches = [];
+    visibleLimit = PAGE_SIZE;
+    historyItems.innerHTML = '';
+    addHistoryPage(snap);
   }, err => {
-    console.error(err);
-    toast('Could not load history: ' + (err.code || err.message), true);
+    unsubHistory = null;
+    historyError(err);
   });
 }
 
-function renderHistory(){
-  historyCount.textContent = drops.length ? String(drops.length) : '';
-  historyList.innerHTML = '';
-  if (!drops.length){
-    const li = document.createElement('li');
-    li.className = 'empty';
-    li.textContent = 'Nothing here yet. Save a drop and it will show up in this list.';
-    historyList.appendChild(li);
-    return;
+async function readOlder(after){
+  loadingAfter = after;
+  try{
+    const snap = await getDocsFromServer(historyPage(after));
+    if (loadingAfter !== after) return;
+    loadingAfter = null;
+    addHistoryPage(snap);
+  }catch(err){
+    if (loadingAfter !== after) return;
+    loadingAfter = null;
+    historyError(err);
   }
-  drops.forEach(d => {
+}
+
+function filterHistory(){
+  searchTimer = null;
+  searchTerm = historySearch.value.trim().toLowerCase();
+  visibleLimit = PAGE_SIZE;
+  matches = drops.filter(matchesSearch);
+  historyList.scrollTop = 0;
+  historyItems.innerHTML = '';
+  renderHistory();
+}
+
+historySearch.oninput = () => {
+  clearTimeout(searchTimer);
+  if (historySearch.value.trim()) searchTimer = setTimeout(filterHistory, 250);
+  else filterHistory();
+};
+
+function renderHistory(){
+  // Search scans remaining pages once, even after 100 matches. Browsing only
+  // asks for the next page when the user reaches the end of the visible rows.
+  if (nextCursor && !loadingAfter && !historyFailed && !searchTimer &&
+      panel.classList.contains('open') && (searchTerm || matches.length < visibleLimit)){
+    readOlder(nextCursor);
+  }
+
+  const shown = Math.min(visibleLimit, matches.length);
+  const more = shown < matches.length || !!nextCursor;
+  historyCount.textContent = !historyReady ? '' : searchTerm
+    ? matches.length + ' found'
+    : shown + (more ? ' shown' : '');
+  historyStatus.textContent = historyFailed ? 'Could not load history. Try again.'
+    : !historyReady ? 'Loading history…'
+    : searchTerm && nextCursor ? 'Searching all drops… ' + drops.length + ' checked'
+    : '';
+  historyEmpty.hidden = !historyReady || historyFailed || shown > 0 || more;
+  historyEmpty.textContent = searchTerm ? 'No matching drops.'
+    : 'Nothing here yet. Save a drop and it will show up in this list.';
+  historyMore.hidden = !historyFailed && (!more || (searchTerm && shown === matches.length));
+  historyMore.disabled = !!loadingAfter && shown === matches.length;
+  historyMore.textContent = historyFailed ? 'Retry' : historyMore.disabled ? 'Loading…' : 'Load more';
+
+  const rows = document.createDocumentFragment();
+  for (let i = historyItems.childElementCount; i < shown; i++){
+    const d = matches[i];
     const imgCount = d.images?.length || 0;
-    const firstLine = (d.text || '').split('\n')[0].trim();
+    const firstLine = (d.text || '').split('\n', 1)[0].trim();
     const title = firstLine
       ? (firstLine.length > 64 ? firstLine.slice(0, 64) + '\u2026' : firstLine)
       : (imgCount ? 'Images only' : 'Empty drop');
     const li = document.createElement('li');
     const btn = document.createElement('button');
+    btn.dataset.id = d.id;
     btn.className = 'hitem' + (currentDrop && currentDrop.id === d.id ? ' active' : '');
     btn.innerHTML =
       '<div class="h-title"></div>' +
       '<div class="h-meta"><span>' + fmtDate(d.createdAt) + '</span>' +
       (imgCount ? '<span>\u00B7</span>' + svgImage + '<span>' + imgCount + '</span>' : '') +
       '</div>';
-    btn.querySelector('.h-title').textContent = title;
+    const heading = btn.querySelector('.h-title');
+    heading.textContent = title;
+    if (searchTerm) showMatch(heading, d);
     btn.onclick = () => { openDrop(d); closePanel(); };
     li.appendChild(btn);
-    historyList.appendChild(li);
-  });
+    rows.appendChild(li);
+  }
+  historyItems.appendChild(rows);
+}
+
+function showMoreHistory(){
+  if (historyFailed){
+    historyFailed = false;
+    startHistory();
+  } else {
+    visibleLimit += PAGE_SIZE;
+  }
+  renderHistory();
+}
+historyMore.onclick = showMoreHistory;
+historyList.addEventListener('scroll', () => {
+  if (historyFailed || searchTimer || historyMore.hidden || historyMore.disabled) return;
+  if (historyList.scrollHeight - historyList.scrollTop - historyList.clientHeight < 300){
+    showMoreHistory();
+  }
+});
+
+function historyButton(id){
+  return historyItems.querySelector('[data-id="' + CSS.escape(id) + '"]');
+}
+
+function markCurrentDrop(){
+  historyItems.querySelector('.active')?.classList.remove('active');
+  if (currentDrop) historyButton(currentDrop.id)?.classList.add('active');
 }
 
 // ---------------- Viewer ----------------
@@ -782,7 +959,7 @@ function revokeUrls(){
 
 async function openDrop(d){
   currentDrop = d;
-  renderHistory();
+  markCurrentDrop();
   revokeUrls();
 
   composeView.hidden = true;
@@ -861,7 +1038,7 @@ function backToCompose(){
   revokeUrls();
   viewerView.hidden = true;
   composeView.hidden = false;
-  renderHistory();
+  markCurrentDrop();
 }
 backBtn.onclick = backToCompose;
 
@@ -880,7 +1057,13 @@ deleteBtn.onclick = async () => {
   const d = currentDrop;
   deleteBtn.disabled = true;
   try{
-    const ops = [deleteDoc(doc(db, COLL, d.id))];
+    const ops = [deleteDoc(doc(db, COLL, d.id)).then(() => {
+      // Older pages are one-time reads, outside the newest 100's listener.
+      drops = drops.filter(item => item.id !== d.id);
+      matches = matches.filter(item => item.id !== d.id);
+      historyButton(d.id)?.parentElement.remove();
+      renderHistory();
+    })];
     for (const m of d.images || []){
       for (let i = 0; i < m.chunks; i++){
         ops.push(deleteDoc(doc(db, COLL, 'chunk_' + m.key + '_' + i)));
@@ -888,7 +1071,7 @@ deleteBtn.onclick = async () => {
     }
     await Promise.all(ops);
     toast('Drop deleted');
-    backToCompose();
+    if (currentDrop === d) backToCompose();
   }catch(e){
     console.error(e);
     toast('Delete failed: ' + (e.code || e.message), true);
@@ -898,8 +1081,20 @@ deleteBtn.onclick = async () => {
 };
 
 // ---------------- Panel ----------------
-function openPanel(){ panel.classList.add('open'); scrim.classList.add('show'); }
-function closePanel(){ panel.classList.remove('open'); scrim.classList.remove('show'); }
+function openPanel(){
+  panel.inert = false;
+  panel.classList.add('open');
+  scrim.classList.add('show');
+  if (!historyFailed) startHistory();
+  renderHistory();
+}
+function closePanel(){
+  if (!panel.classList.contains('open')) return;
+  panel.classList.remove('open');
+  panel.inert = true;
+  scrim.classList.remove('show');
+  historyBtn.focus({ preventScroll: true });
+}
 historyBtn.onclick = openPanel;
 closePanelBtn.onclick = closePanel;
 scrim.onclick = closePanel;
